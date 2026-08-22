@@ -1,0 +1,335 @@
+#include <Arduino.h>
+#ifdef ESP32
+#include <WiFi.h>
+#include <AsyncTCP.h>
+#elif defined(ESP8266)
+#include <ESP8266WiFi.h>
+#include <ESPAsyncTCP.h>
+#endif
+#include <ESPAsyncWebServer.h>
+
+#define UP 1
+#define DOWN 2
+#define LEFT 3
+#define RIGHT 4
+#define UP_LEFT 5
+#define UP_RIGHT 6
+#define DOWN_LEFT 7
+#define DOWN_RIGHT 8
+#define TURN_LEFT 9
+#define TURN_RIGHT 10
+#define STOP 0
+
+#define FRONT_RIGHT_MOTOR 0
+#define BACK_RIGHT_MOTOR 1
+#define FRONT_LEFT_MOTOR 2
+#define BACK_LEFT_MOTOR 3
+
+#define FORWARD 1
+#define BACKWARD -1
+
+struct MOTOR_PINS
+{
+  int pinIN1;
+  int pinIN2;    
+};
+
+std::vector<MOTOR_PINS> motorPins = 
+{
+  {16, 17},  // FRONT_RIGHT_MOTOR
+  {18, 19},  // BACK_RIGHT_MOTOR
+  {27, 26},  // FRONT_LEFT_MOTOR
+  {25, 33},  // BACK_LEFT_MOTOR   
+};
+
+const char* ssid     = "MyWiFiCar";
+const char* password = "12345678";
+
+AsyncWebServer server(80);
+AsyncWebSocket ws("/ws");
+
+const char* htmlHomePage PROGMEM = R"HTMLHOMEPAGE(
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <style>
+      body {
+        background-color: #121212;
+        color: white;
+        font-family: sans-serif;
+        text-align: center;
+        margin: 0;
+        padding: 10px;
+      }
+      .arrows {
+        font-size: 60px;
+        color: #00e676;
+      }
+      .circularArrows {
+        font-size: 60px;
+        color: #2979ff;
+      }
+      table {
+        margin: auto;
+        border-spacing: 12px;
+      }
+      td {
+        background-color: #1e1e1e;
+        border-radius: 15px;
+        box-shadow: 0 4px #000;
+        width: 80px;
+        height: 80px;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: manipulation;
+      }
+      td:active {
+        transform: translateY(4px);
+        box-shadow: none;
+        background-color: #333;
+      }
+      .noselect {
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+      }
+    </style>
+  </head>
+  <body class="noselect">
+    <h2 style="color: #00e676; margin-bottom: 5px;">EEESoc BotSoccer</h2>
+    <p style="color: #888; margin-top: 0;">Wi-Fi Controller</p>
+    
+    <table id="mainTable">
+      <tr>
+        <td ontouchstart='sendCommand("5")' ontouchend='sendCommand("0")' onmousedown='sendCommand("5")' onmouseup='sendCommand("0")'><span class="arrows">&#11017;</span></td>
+        <td ontouchstart='sendCommand("1")' ontouchend='sendCommand("0")' onmousedown='sendCommand("1")' onmouseup='sendCommand("0")'><span class="arrows">&#8679;</span></td>
+        <td ontouchstart='sendCommand("6")' ontouchend='sendCommand("0")' onmousedown='sendCommand("6")' onmouseup='sendCommand("0")'><span class="arrows">&#11016;</span></td>
+      </tr>
+      <tr>
+        <td ontouchstart='sendCommand("3")' ontouchend='sendCommand("0")' onmousedown='sendCommand("3")' onmouseup='sendCommand("0")'><span class="arrows">&#8678;</span></td>
+        <td style="background-color: transparent; box-shadow: none;"></td>    
+        <td ontouchstart='sendCommand("4")' ontouchend='sendCommand("0")' onmousedown='sendCommand("4")' onmouseup='sendCommand("0")'><span class="arrows">&#8680;</span></td>
+      </tr>
+      <tr>
+        <td ontouchstart='sendCommand("7")' ontouchend='sendCommand("0")' onmousedown='sendCommand("7")' onmouseup='sendCommand("0")'><span class="arrows">&#11019;</span></td>
+        <td ontouchstart='sendCommand("2")' ontouchend='sendCommand("0")' onmousedown='sendCommand("2")' onmouseup='sendCommand("0")'><span class="arrows">&#8681;</span></td>
+        <td ontouchstart='sendCommand("8")' ontouchend='sendCommand("0")' onmousedown='sendCommand("8")' onmouseup='sendCommand("0")'><span class="arrows">&#11018;</span></td>
+      </tr>
+      <tr>
+        <td ontouchstart='sendCommand("9")' ontouchend='sendCommand("0")' onmousedown='sendCommand("9")' onmouseup='sendCommand("0")'><span class="circularArrows">&#8634;</span></td>
+        <td style="background-color: transparent; box-shadow: none;"></td>
+        <td ontouchstart='sendCommand("10")' ontouchend='sendCommand("0")' onmousedown='sendCommand("10")' onmouseup='sendCommand("0")'><span class="circularArrows">&#8635;</span></td>
+      </tr>
+    </table>
+
+    <script>
+      var webSocketUrl = "ws://" + window.location.hostname + "/ws";
+      var websocket;
+      
+      function initWebSocket() {
+        websocket = new WebSocket(webSocketUrl);
+        websocket.onopen = function(event) {};
+        websocket.onclose = function(event) { setTimeout(initWebSocket, 2000); };
+        websocket.onmessage = function(event) {};
+      }
+
+      function sendCommand(value) {
+        if (websocket && websocket.readyState === WebSocket.OPEN) {
+          websocket.send(value);
+        }
+      }
+          
+      window.onload = initWebSocket;
+      document.getElementById("mainTable").addEventListener("touchend", function(event) {
+        event.preventDefault();
+      });      
+    </script>
+  </body>
+</html>
+)HTMLHOMEPAGE";
+
+void rotateMotor(int motorNumber, int motorDirection)
+{
+  if (motorDirection == FORWARD)
+  {
+    digitalWrite(motorPins[motorNumber].pinIN1, HIGH);
+    digitalWrite(motorPins[motorNumber].pinIN2, LOW);    
+  }
+  else if (motorDirection == BACKWARD)
+  {
+    digitalWrite(motorPins[motorNumber].pinIN1, LOW);
+    digitalWrite(motorPins[motorNumber].pinIN2, HIGH);     
+  }
+  else
+  {
+    digitalWrite(motorPins[motorNumber].pinIN1, LOW);
+    digitalWrite(motorPins[motorNumber].pinIN2, LOW);       
+  }
+}
+
+void processCarMovement(String inputValue)
+{
+  switch(inputValue.toInt())
+  {
+    case UP:
+      rotateMotor(FRONT_RIGHT_MOTOR, FORWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, FORWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, FORWARD);
+      rotateMotor(BACK_LEFT_MOTOR, FORWARD);                  
+      break;
+  
+    case DOWN:
+      rotateMotor(FRONT_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, BACKWARD);
+      rotateMotor(BACK_LEFT_MOTOR, BACKWARD);   
+      break;
+  
+    case LEFT:
+      rotateMotor(FRONT_RIGHT_MOTOR, FORWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, BACKWARD);
+      rotateMotor(BACK_LEFT_MOTOR, FORWARD);   
+      break;
+  
+    case RIGHT:
+      rotateMotor(FRONT_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, FORWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, FORWARD);
+      rotateMotor(BACK_LEFT_MOTOR, BACKWARD);  
+      break;
+  
+    case UP_LEFT:
+      rotateMotor(FRONT_RIGHT_MOTOR, FORWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, STOP);
+      rotateMotor(FRONT_LEFT_MOTOR, STOP);
+      rotateMotor(BACK_LEFT_MOTOR, FORWARD);  
+      break;
+  
+    case UP_RIGHT:
+      rotateMotor(FRONT_RIGHT_MOTOR, STOP);
+      rotateMotor(BACK_RIGHT_MOTOR, FORWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, FORWARD);
+      rotateMotor(BACK_LEFT_MOTOR, STOP);  
+      break;
+  
+    case DOWN_LEFT:
+      rotateMotor(FRONT_RIGHT_MOTOR, STOP);
+      rotateMotor(BACK_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, BACKWARD);
+      rotateMotor(BACK_LEFT_MOTOR, STOP);   
+      break;
+  
+    case DOWN_RIGHT:
+      rotateMotor(FRONT_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, STOP);
+      rotateMotor(FRONT_LEFT_MOTOR, STOP);
+      rotateMotor(BACK_LEFT_MOTOR, BACKWARD);   
+      break;
+  
+    case TURN_LEFT:
+      rotateMotor(FRONT_RIGHT_MOTOR, FORWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, FORWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, BACKWARD);
+      rotateMotor(BACK_LEFT_MOTOR, BACKWARD);  
+      break;
+  
+    case TURN_RIGHT:
+      rotateMotor(FRONT_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(BACK_RIGHT_MOTOR, BACKWARD);
+      rotateMotor(FRONT_LEFT_MOTOR, FORWARD);
+      rotateMotor(BACK_LEFT_MOTOR, FORWARD);   
+      break;
+  
+    case STOP:
+    default:
+      rotateMotor(FRONT_RIGHT_MOTOR, STOP);
+      rotateMotor(BACK_RIGHT_MOTOR, STOP);
+      rotateMotor(FRONT_LEFT_MOTOR, STOP);
+      rotateMotor(BACK_LEFT_MOTOR, STOP);    
+      break;
+  }
+}
+
+void handleRoot(AsyncWebServerRequest *request) 
+{
+  request->send_P(200, "text/html", htmlHomePage);
+}
+
+void handleNotFound(AsyncWebServerRequest *request) 
+{
+  request->send(404, "text/plain", "File Not Found");
+}
+
+void onWebSocketEvent(AsyncWebSocket *server, 
+                      AsyncWebSocketClient *client, 
+                      AwsEventType type,
+                      void *arg, 
+                      uint8_t *data, 
+                      size_t len) 
+{                      
+  switch (type) 
+  {
+    case WS_EVT_CONNECT:
+      Serial.printf("WebSocket client #%u connected\n", client->id());
+      break;
+    case WS_EVT_DISCONNECT:
+      Serial.printf("WebSocket client #%u disconnected\n", client->id());
+      processCarMovement("0");
+      break;
+    case WS_EVT_DATA:
+      AwsFrameInfo *info;
+      info = (AwsFrameInfo*)arg;
+      if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) 
+      {
+        std::string myData = "";
+        myData.assign((char *)data, len);
+        processCarMovement(myData.c_str());       
+      }
+      break;
+    case WS_EVT_PONG:
+    case WS_EVT_ERROR:
+    default:
+      break;  
+  }
+}
+
+void setUpPinModes()
+{
+  for (size_t i = 0; i < motorPins.size(); i++)
+  {
+    pinMode(motorPins[i].pinIN1, OUTPUT);
+    pinMode(motorPins[i].pinIN2, OUTPUT);  
+    rotateMotor(i, STOP);  
+  }
+}
+
+void setup(void) 
+{
+  setUpPinModes();
+  Serial.begin(115200);
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(ssid, password);
+  
+  IPAddress IP = WiFi.softAPIP();
+  Serial.print("AP IP address: ");
+  Serial.println(IP);
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.onNotFound(handleNotFound);
+  
+  ws.onEvent(onWebSocketEvent);
+  server.addHandler(&ws);
+  
+  server.begin();
+  Serial.println("HTTP server started");
+}
+
+void loop() 
+{
+  ws.cleanupClients(); 
+}
